@@ -1,12 +1,12 @@
-# API de teste de comunicação no Cloud Run
+# Proxy do Claude Code no Cloud Run
 
-API pequena para receber um JSON do computador local e exibir o último JSON enviado na página inicial. O payload fica somente na memória do processo: pode desaparecer quando a instância reiniciar e não é compartilhado entre instâncias.
+Este serviço encaminha as chamadas Anthropic-compatíveis do Claude Code para `https://api.anthropic.com`. Ele permite que o Claude Code no computador use uma URL intermediária no Cloud Run; não é um proxy genérico e só encaminha `POST /v1/messages`, `POST /v1/messages/count_tokens` e `GET /v1/models`. As respostas são transmitidas em streaming.
 
-O endpoint de recebimento é `POST /api/receive`; a página de confirmação é `GET /`. O corpo deve ser JSON válido e ter no máximo 1 MiB.
+O Claude Code continua usando a sessão da sua conta Claude. O gateway apenas encaminha o cabeçalho `Authorization` recebido e não armazena a sessão nem uma chave Anthropic. O uso continua sujeito aos limites e à cobrança da sua assinatura. Consulte a documentação oficial de [gateways do Claude Code](https://code.claude.com/docs/en/gateways) e [conexão a um gateway](https://code.claude.com/docs/en/llm-gateway-connect).
 
 ## Testar localmente no Windows
 
-Abra o PowerShell nesta pasta (`Teste`) e execute:
+Na pasta `Teste`, crie um ambiente virtual e instale as dependências:
 
 ```powershell
 py -m venv .venv
@@ -15,50 +15,63 @@ python -m pip install -r requirements-dev.txt
 python -m pytest
 ```
 
-Inicie a API:
+Configure um token temporário do gateway e inicie o serviço:
 
 ```powershell
+$env:GATEWAY_TOKEN = "token-local-de-teste"
 python -m uvicorn main:app --host 127.0.0.1 --port 8080
 ```
 
-Em outro terminal PowerShell, ainda nesta pasta, envie o JSON de teste e confira a página:
+Em outro terminal, configure o Claude Code e inicie-o:
 
 ```powershell
-python test_api.py
+$env:ANTHROPIC_BASE_URL = "http://127.0.0.1:8080"
+$env:ANTHROPIC_CUSTOM_HEADERS = "X-Gateway-Token: token-local-de-teste"
+claude
 ```
 
-Abra `http://127.0.0.1:8080/` para ver o último JSON recebido. Para testar um serviço já publicado, passe a URL:
+Para somente verificar a conexão sem iniciar uma sessão do Claude Code:
 
 ```powershell
-python test_api.py --base-url "https://SUA-URL"
+Invoke-WebRequest -Uri "http://127.0.0.1:8080/healthz" -UseBasicParsing
 ```
 
-## Publicar no Google Cloud Run
+## Publicar no Cloud Run
 
-Instale o [Google Cloud CLI](https://cloud.google.com/sdk/docs/install), autentique-se e selecione um projeto com faturamento ativo:
+Instale o [Google Cloud CLI](https://cloud.google.com/sdk/docs/install), autentique-se e use um projeto com faturamento ativo e permissões para criar serviços, contas de serviço e segredos:
 
 ```powershell
 gcloud auth login
-gcloud services enable run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com --project coreaninha
+.\deploy.ps1 -ProjectId "SEU_PROJECT_ID"
 ```
 
-Na pasta `Teste`, publique a aplicação (o código-fonte será construído pelo Cloud Build):
+O script habilita as APIs necessárias, cria uma conta de serviço com acesso somente ao segredo do gateway e publica na região `southamerica-east1`. A URL e o token do gateway são exibidos ao final do deploy. **Guarde o token em local seguro**: ele será renovado em cada execução do script.
+
+O serviço Cloud Run é acessível pela internet para que o Claude Code local possa alcançá-lo, mas chamadas ao proxy exigem o token `X-Gateway-Token`. O token é armazenado no Secret Manager do Google Cloud; o segredo da sessão Claude é encaminhado em tempo de execução e não deve ser registrado nem compartilhado. Não exponha o token do gateway.
+
+Para escolher outra região ou nome de serviço:
 
 ```powershell
-.\deploy.ps1 -ProjectId "coreaninha"
+.\deploy.ps1 -ProjectId "SEU_PROJECT_ID" -Region "us-central1" -Service "claude-code-gateway"
 ```
 
-O script publica por padrão na região `southamerica-east1`, no serviço `api-teste-json`. Para alterar:
+## Configurar a extensão Claude Code no VS Code
 
-```powershell
-.\deploy.ps1 -ProjectId "coreaninha" -Region "us-central1" -Service "coreaninhaproxy"
+No VS Code, abra **Preferences: Open User Settings (JSON)** e adicione `claudeCode.environmentVariables`, usando a URL e o token mostrados pelo deploy:
+
+```json
+{
+  "claudeCode.environmentVariables": [
+    {
+      "name": "ANTHROPIC_BASE_URL",
+      "value": "https://URL-DO-SERVICO"
+    },
+    {
+      "name": "ANTHROPIC_CUSTOM_HEADERS",
+      "value": "X-Gateway-Token: COLE-AQUI-O-TOKEN"
+    }
+  ]
+}
 ```
 
-O script habilita acesso não autenticado para permitir o POST do computador local pela internet. Portanto, o endpoint fica público; não envie dados sensíveis. Esta demonstração não persiste dados e não implementa autenticação. Para produção, restrinja o acesso e defina armazenamento e controles apropriados.
-
-Após o deploy, teste a URL pública usando o comando exibido pelo script, ou consulte-a e rode o teste:
-
-```powershell
-$url = gcloud run services describe api-teste-json --project coreaninha --region southamerica-east1 --format="value(status.url)"
-python test_api.py --base-url $url
-```
+Salve as configurações e abra uma nova sessão do Claude Code. Não compartilhe nem versione o token. A configuração `ANTHROPIC_BASE_URL` faz o Claude Code enviar chamadas ao gateway, enquanto a sessão Claude autenticada no cliente fornece a autorização que o proxy encaminha à Anthropic.

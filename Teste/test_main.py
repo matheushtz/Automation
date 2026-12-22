@@ -1,74 +1,101 @@
-import html
+from typing import AsyncIterator
 
+import httpx
 from fastapi.testclient import TestClient
 
-import main
+from main import create_app
+
+GATEWAY_TOKEN = "local-test-token"
 
 
-client = TestClient(main.app)
+class EventStream(httpx.AsyncByteStream):
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        yield b'data: {"type":"message_stop"}\n\n'
+
+    async def aclose(self) -> None:
+        pass
 
 
-def setup_function() -> None:
-    main.latest_payload = None
-    main.latest_received_at = None
-
-
-def test_homepage_reports_no_received_json_initially() -> None:
-    response = client.get("/")
+def test_healthcheck_is_available() -> None:
+    with TestClient(create_app(gateway_token=GATEWAY_TOKEN)) as client:
+        response = client.get("/healthz")
 
     assert response.status_code == 200
-    assert "Nenhum JSON recebido ainda" in response.text
+    assert response.json() == {"status": "ok"}
 
 
-def test_received_json_is_confirmed_and_shown_on_homepage() -> None:
-    payload = {"origem": "computador local", "valor": 123}
+def test_proxy_forwards_auth_stream_and_removes_gateway_token() -> None:
+    async def upstream(request: httpx.Request) -> httpx.Response:
+        body = await request.aread()
+        assert request.url == "https://api.anthropic.com/v1/messages?beta=true"
+        assert request.headers["authorization"] == "Bearer claude-session-token"
+        assert request.headers["anthropic-version"] == "2023-06-01"
+        assert request.headers.get("x-gateway-token") is None
+        assert body == b'{"model":"test-model"}'
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            stream=EventStream(),
+        )
 
-    post_response = client.post("/api/receive", json=payload)
-    page_response = client.get("/")
+    transport = httpx.MockTransport(upstream)
+    app = create_app(gateway_token=GATEWAY_TOKEN, transport=transport)
 
-    assert post_response.status_code == 200
-    assert post_response.json()["status"] == "received"
-    assert "received_at" in post_response.json()
-    assert page_response.status_code == 200
-    page_text = html.unescape(page_response.text)
-    assert '"origem": "computador local"' in page_text
-    assert '"valor": 123' in page_text
+    with TestClient(app) as client:
+        response = client.post(
+            "/v1/messages?beta=true",
+            content=b'{"model":"test-model"}',
+            headers={
+                "authorization": "Bearer claude-session-token",
+                "anthropic-version": "2023-06-01",
+                "x-gateway-token": GATEWAY_TOKEN,
+                "content-type": "application/json",
+            },
+        )
 
-
-def test_json_null_is_shown_as_a_received_payload() -> None:
-    post_response = client.post("/api/receive", content="null")
-
-    page_response = client.get("/")
-
-    assert post_response.status_code == 200
-    assert "Nenhum JSON recebido ainda" not in page_response.text
-    assert "null" in html.unescape(page_response.text)
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "text/event-stream"
+    assert response.text == 'data: {"type":"message_stop"}\n\n'
 
 
-def test_homepage_escapes_html_in_received_json() -> None:
-    client.post("/api/receive", json={"texto": "<script>alert(1)</script>"})
+def test_proxy_rejects_missing_or_invalid_gateway_token() -> None:
+    with TestClient(create_app(gateway_token=GATEWAY_TOKEN)) as client:
+        missing = client.post("/v1/messages", json={})
+        invalid = client.post(
+            "/v1/messages",
+            json={},
+            headers={"x-gateway-token": "wrong-token"},
+        )
 
-    response = client.get("/")
-
-    assert "&lt;script&gt;" in response.text
-    assert "<script>" not in response.text
+    assert missing.status_code == 401
+    assert invalid.status_code == 401
 
 
-def test_invalid_json_returns_bad_request() -> None:
-    response = client.post(
-        "/api/receive",
-        content=b"{invalid",
-        headers={"content-type": "application/json"},
+def test_proxy_does_not_forward_unapproved_paths() -> None:
+    with TestClient(create_app(gateway_token=GATEWAY_TOKEN)) as client:
+        response = client.post(
+            "/v1/unknown",
+            json={},
+            headers={"x-gateway-token": GATEWAY_TOKEN},
+        )
+
+    assert response.status_code == 404
+
+
+def test_proxy_reports_upstream_connection_failure() -> None:
+    async def upstream(_: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("unavailable")
+
+    app = create_app(
+        gateway_token=GATEWAY_TOKEN,
+        transport=httpx.MockTransport(upstream),
     )
 
-    assert response.status_code == 400
+    with TestClient(app) as client:
+        response = client.post(
+            "/v1/messages",
+            json={},
+            headers={"x-gateway-token": GATEWAY_TOKEN},
+        )
 
-
-def test_payload_over_one_mib_returns_payload_too_large() -> None:
-    response = client.post(
-        "/api/receive",
-        content=b'"' + b"a" * (1_048_576 + 1) + b'"',
-        headers={"content-type": "application/json"},
-    )
-
-    assert response.status_code == 413
+    assert response.status_code == 502
