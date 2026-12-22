@@ -39,19 +39,19 @@ Instale o [Google Cloud CLI](https://cloud.google.com/sdk/docs/install), autenti
 
 ```powershell
 gcloud auth login
-gcloud services enable run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com --project SEU_PROJECT_ID
+gcloud services enable run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com --project coreaninha
 ```
 
 Na pasta `Teste`, publique a aplicação (o código-fonte será construído pelo Cloud Build):
 
 ```powershell
-.\deploy.ps1 -ProjectId "SEU_PROJECT_ID"
+.\deploy.ps1 -ProjectId "coreaninha"
 ```
 
 O script publica por padrão na região `southamerica-east1`, no serviço `api-teste-json`. Para alterar:
 
 ```powershell
-.\deploy.ps1 -ProjectId "SEU_PROJECT_ID" -Region "us-central1" -Service "outro-nome"
+.\deploy.ps1 -ProjectId "coreaninha" -Region "us-central1" -Service "coreaninhaproxy"
 ```
 
 O script habilita acesso não autenticado para permitir o POST do computador local pela internet. Portanto, o endpoint fica público; não envie dados sensíveis. Esta demonstração não persiste dados e não implementa autenticação. Para produção, restrinja o acesso e defina armazenamento e controles apropriados.
@@ -59,6 +59,6 @@ O script habilita acesso não autenticado para permitir o POST do computador loc
 Após o deploy, teste a URL pública usando o comando exibido pelo script, ou consulte-a e rode o teste:
 
 ```powershell
-$url = gcloud run services describe api-teste-json --project SEU_PROJECT_ID --region southamerica-east1 --format="value(status.url)"
+$url = gcloud run services describe api-teste-json --project coreaninha --region southamerica-east1 --format="value(status.url)"
 python test_api.py --base-url $url
 ```
